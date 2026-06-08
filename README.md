@@ -142,3 +142,11 @@ See `docs/setup-guide.md` for full setup instructions.
 | FR10 | Anomaly Detection Layer              | Scaffold |
 | FR11 | Session Integrity Report             | Scaffold |
 | FR12 | Time-in-Tolerance Visual Overlay     | Scaffold |
+
+## License
+
+This project is **proprietary and not open source**. You may view the code on GitHub for personal, non-commercial, and educational reference, but you may **not** copy, modify, redistribute, or use it in your own projects without **prior written permission** from the copyright holder.
+
+See [LICENSE](LICENSE) for full terms.
+
+Copyright (c) 2024-2026 Group 14 CM2305-2211, Cardiff University. All rights reserved.

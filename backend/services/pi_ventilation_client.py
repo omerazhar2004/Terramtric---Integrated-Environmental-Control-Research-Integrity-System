@@ -22,7 +22,7 @@ def pi_ventilation_configured() -> bool:
     return bool(_strip_base() and (settings.HARDWARE_PI_KEY or "").strip())
 
 
-def post_ventilation_json(payload: Dict[str, Any], *, timeout_sec: float = 15.0) -> httpx.Response:
+def post_ventilation_json(payload: Dict[str, Any], *, timeout_sec: float = 60.0) -> httpx.Response:
     """
     POST JSON to `{HARDWARE_PI_BASE}/ventilation` with ``X-Device-Key``.
     Caller must verify config first (or tolerate RuntimeError for misconfiguration).

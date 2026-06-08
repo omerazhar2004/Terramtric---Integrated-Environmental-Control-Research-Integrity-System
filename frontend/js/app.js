@@ -93,6 +93,7 @@ function switchTab(tab, el) {
       if (typeof fetchTelemetry === 'function') await fetchTelemetry();
       else if (typeof fetchAnomalies === 'function') await fetchAnomalies();
       if (typeof refreshAnomalyPlantIdSessionHint === 'function') refreshAnomalyPlantIdSessionHint();
+      if (typeof refreshAnomalyTabCharts === 'function') refreshAnomalyTabCharts(true);
     })();
   }
 }
@@ -212,5 +213,12 @@ window.addEventListener('pageshow', function (ev) {
 });
 
 setInterval(() => { if (isConnected) fetchLatest(); },                                                        CONFIG.REFRESH_LIVE);
-setInterval(() => { if (isConnected) { fetchTelemetry(); fetchAlerts(); fetchAnomalies(); fetchGallery(); } }, CONFIG.REFRESH_CHARTS);
+setInterval(() => {
+  if (!isConnected) return;
+  void (async () => {
+    await fetchTelemetry(); // loads telemetry then fetchAnomalies (see api.js)
+    await fetchAlerts();
+    await fetchGallery();
+  })();
+}, CONFIG.REFRESH_CHARTS);
 setInterval(() => { if (isConnected) fetchAlerts(); },                                                        CONFIG.REFRESH_ALERTS);

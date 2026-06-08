@@ -140,15 +140,39 @@ function anomTimestampToMs(ts) {
   return Number.isFinite(n) ? n : NaN;
 }
 
+/** Map API/detector aliases onto chart channel keys (`height`, `temperature`, …). */
+function normalizeAnomalySensorName(raw) {
+  if (raw == null || raw === '') return '';
+  const s = String(raw).trim().toLowerCase();
+  if (!s) return '';
+  if (s === 'plant_height') return 'height';
+  if (s === 'temp' || s === 'temperature_c' || s === 'temp_c') return 'temperature';
+  if (s === 'rh' || s === 'relative_humidity' || s === 'humidity_pct') return 'humidity';
+  return s;
+}
+
+/** Prefer `sensor`; else `detail.variable` / `detail.channel` (some rows omit `sensor` in migrations). */
+function anomalyEventSensorKey(evt) {
+  if (!evt) return '';
+  const d =
+    evt.detail && typeof evt.detail === 'object' && evt.detail !== null ? evt.detail : null;
+  const fromDetail =
+    d && d.variable != null
+      ? d.variable
+      : d && d.channel != null
+        ? d.channel
+        : null;
+  return normalizeAnomalySensorName(evt.sensor != null ? evt.sensor : fromDetail);
+}
+
 function anomalyEventMatchesSensor(evt, sensor) {
-  const sRaw = evt && evt.sensor != null ? String(evt.sensor).trim() : '';
-  if (!sRaw) return false;
-  const s = sRaw.toLowerCase();
-  const ch = String(sensor || '').trim().toLowerCase();
+  let s = anomalyEventSensorKey(evt);
+  if (!s) s = 'all';
+  const ch = normalizeAnomalySensorName(sensor);
   if (!ch) return false;
   if (s === 'all') return true;
   if (ch === 'temperature' && s === 'temperature+humidity') return true;
-  if ((ch === 'height' || ch === 'plant_height') && (s === 'height' || s === 'plant_height')) return true;
+  if (ch === 'height' && s === 'plant_height') return true;
   return s === ch;
 }
 
@@ -272,6 +296,37 @@ function anomInterpolateReadingPointAt(sensor, tMs) {
   if (!Number.isFinite(tx) || yy == null) return null;
   return { x: tx, y: yy };
 }
+
+/**
+ * Point for scatter markers — prefers linear interpolation along the plotted series.
+ * Falls back when segments have null gaps (interpolation returns null): snapped row value,
+ * then any finite midpoint of the plotted channel so triangles still render.
+ */
+function anomMarkerPointForEvent(sensor, xEv) {
+  const interp = anomInterpolateReadingPointAt(sensor, xEv);
+  if (interp) return interp;
+  const ix = anomResolveReadingIndexForEvent(xEv);
+  if (ix >= 0) {
+    const row = anomSimReadings[ix];
+    const v = row[sensor];
+    if (v != null && Number.isFinite(Number(v))) return { x: xEv, y: Number(v) };
+  }
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let any = false;
+  for (let ri = 0; ri < anomSimReadings.length; ri++) {
+    const v = anomSimReadings[ri][sensor];
+    if (v != null && Number.isFinite(Number(v))) {
+      any = true;
+      const fv = Number(v);
+      minY = Math.min(minY, fv);
+      maxY = Math.max(maxY, fv);
+    }
+  }
+  if (!any) return null;
+  const y = minY === maxY ? minY : (minY + maxY) / 2;
+  return { x: xEv, y };
+}
 function updateAnomDataSourceBanner() {
   const el = document.getElementById('anomDataSourceBanner');
   if (!el) return;
@@ -388,8 +443,7 @@ async function reprocessAnomalyWindow() {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const j = await res.json();
     fireAlert('ok', 'Reprocessed', 'Replayed ' + (j.telemetry_rows_reprocessed || 0) + ' telemetry rows for sample #' + plantId + '.', 5000);
-    if (typeof fetchTelemetry === 'function') await fetchTelemetry();
-    if (typeof fetchAnomalies === 'function') await fetchAnomalies();
+    if (typeof fetchTelemetry === 'function') await fetchTelemetry(); // pulls fetchAnomalies via api.js
   } catch (e) {
     fireAlert('danger', 'Reprocess failed', String(e.message || e), 5000);
   }
@@ -830,7 +884,7 @@ function renderAnomCharts() {
           // Do not drop events outside the first/last *telemetry sample* timestamps: the summary bar
           // counts anomalies across the graph's hour window; telemetry may exist only on a subset
           // (recording gaps, sparse inserts). Interpolation clamps to endpoints so triangles still plot.
-          const pt = anomInterpolateReadingPointAt(sensor, xEv);
+          const pt = anomMarkerPointForEvent(sensor, xEv);
           if (!pt) continue;
           pts.push(pt);
         }

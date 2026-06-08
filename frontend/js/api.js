@@ -138,13 +138,9 @@ function emitSamplesChanged(reason, plantId) {
 async function fetchAll() {
   // Samples must load before control profile: #groupSelect needs a plant_id, otherwise
   // fetchControls bails and the form stays on static HTML defaults.
-  await Promise.allSettled([
-    fetchLatest(),
-    fetchTelemetry(),
-    fetchAlerts(),
-    fetchAnomalies(),
-    fetchGallery(),
-  ]);
+  // Telemetry must complete before anomalies so View Data → Anomalies has anomSimReadings before markers render.
+  await Promise.allSettled([fetchLatest(), fetchAlerts(), fetchGallery()]);
+  await fetchTelemetry(); // ends with fetchAnomalies() so event markers align with the same pull
   await fetchSamples();
 }
 
@@ -227,7 +223,7 @@ function mirrorGraphFromAnomalyDup() {
 
 function maybeRefreshAnomaliesAfterGraphFilterChange() {
   if (!document.getElementById('tab-anomalies')?.classList.contains('active')) return;
-  /** When this tab is active, fetchTelemetry() awaits fetchAnomalies() — avoid racing with stale anomSimReadings here. */
+  // Anomalies markers: graph filter tweaks trigger fetchTelemetry(), which awaits fetchAnomalies() at its end.
   if (typeof refreshAnomalyPlantIdSessionHint === 'function') refreshAnomalyPlantIdSessionHint();
 }
 
@@ -476,7 +472,6 @@ async function fetchTelemetry() {
     if (typeof syncAnomalyChartsFromTelemetryPayload === 'function'
         && document.getElementById('tab-anomalies')?.classList.contains('active')) {
       syncAnomalyChartsFromTelemetryPayload(d);
-      if (typeof fetchAnomalies === 'function') await fetchAnomalies();
     }
   } catch {
     const hint = document.getElementById('graphFilterHint');
@@ -496,9 +491,9 @@ async function fetchTelemetry() {
     if (typeof syncAnomalyChartsFromTelemetryPayload === 'function'
         && document.getElementById('tab-anomalies')?.classList.contains('active')) {
       syncAnomalyChartsFromTelemetryPayload(dFb);
-      if (typeof fetchAnomalies === 'function') await fetchAnomalies();
     }
   }
+  if (typeof fetchAnomalies === 'function') await fetchAnomalies();
 }
 
 function generateFallbackTelemetry(hours = 24) {
@@ -522,10 +517,61 @@ function generateFallbackTelemetry(hours = 24) {
 }
 
 // ── Active alerts ────────────────────────────
-// Returns: [{ id, severity, title, message, timestamp, resolved }, …]
+// Returns: [{ id, severity, title, message, timestamp, acknowledged, plant_id, variable }, …]
 
-const _seenAlertIds = new Set();
-const _SEEN_MAX = 400;
+// Session-scoped toast dedupe until full page reload. Bell / feeds still show /api/alerts/active.
+// Uses `id:` keys (stable row) plus `svc:plantId|variable|severity` so repeated Alert rows emitted
+// during threshold cooldown (~60s) do not spam toasts with new ids.
+// Trade-off: After you ack an alert but the breach continues, semantic key can suppress a fresh toast until reload.
+
+const TOAST_ALERT_SEEN_CAP = 2000;
+const _toastSeenKeys = new Set();
+/** Insertion order for FIFO eviction when cap exceeded (never wipe the whole set). */
+const _toastSeenFifo = [];
+
+function _toastDedupeSemanticKey(a) {
+  var pid = a.plant_id != null && a.plant_id !== '' ? String(a.plant_id) : '?';
+  var vr = String(a.variable != null ? a.variable : 'unknown').trim() || 'unknown';
+  var sev = String(a.severity != null ? a.severity : 'warning').trim().toLowerCase() || 'warning';
+  return 'svc:' + pid + '|' + vr + '|' + sev;
+}
+
+function _toastDedupeIdKey(a) {
+  if (a.id == null || a.id === '') return null;
+  var n = typeof a.id === 'number' ? a.id : Number(a.id);
+  if (!Number.isFinite(n) || n < 1) return null;
+  return 'id:' + Math.trunc(n);
+}
+
+function _toastDedupeRegistered(keys) {
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (!k) continue;
+    if (_toastSeenKeys.has(k)) return true;
+  }
+  return false;
+}
+
+function _toastDedupeRemember(keys) {
+  var uniq = [];
+  var seenInsert = {};
+  for (var j = 0; j < keys.length; j++) {
+    var kk = keys[j];
+    if (!kk || seenInsert[kk]) continue;
+    seenInsert[kk] = true;
+    uniq.push(kk);
+  }
+  for (var t = 0; t < uniq.length; t++) {
+    var key = uniq[t];
+    if (_toastSeenKeys.has(key)) continue;
+    _toastSeenKeys.add(key);
+    _toastSeenFifo.push(key);
+  }
+  while (_toastSeenFifo.length > TOAST_ALERT_SEEN_CAP) {
+    var old = _toastSeenFifo.shift();
+    if (old != null) _toastSeenKeys.delete(old);
+  }
+}
 
 async function fetchAlerts() {
   try {
@@ -535,15 +581,13 @@ async function fetchAlerts() {
       registerLastServerAlertsSnapshot(alertsRaw);
     }
     const alerts = alertsRaw;
-    // Toasts only for alerts we still show — and only once per numeric id until tab reload clears _seenAlertIds.
-    alerts.forEach(a => {
-      if (a.id != null) {
-        if (_seenAlertIds.has(a.id)) return;
-        if (_seenAlertIds.size >= _SEEN_MAX) {
-          _seenAlertIds.clear();
-        }
-        _seenAlertIds.add(a.id);
-      }
+    alerts.forEach(function (a) {
+      var semantic = _toastDedupeSemanticKey(a);
+      var idKey = _toastDedupeIdKey(a);
+      var checkKeys = [semantic];
+      if (idKey) checkKeys.push(idKey);
+      if (_toastDedupeRegistered(checkKeys)) return;
+      _toastDedupeRemember(checkKeys);
       fireAlert(a.severity, a.title, a.message, a.severity === 'danger' ? 0 : 8000);
     });
     if (typeof renderHomeAlertFeedFromServer === 'function') {
